@@ -1,0 +1,13 @@
+[Unit]
+Description=Automatic PostgreSQL 18 to 19 upgrade
+Documentation=file:///usr/local/bin/pg-auto-upgrade.sh
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+RemainAfterExit=yes
+# The upgrade can take a long time on large clusters.
+TimeoutStartSec=infinity
+ExecStart=/usr/local/bin/pg-auto-upgrade.sh
