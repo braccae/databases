@@ -1,10 +1,10 @@
-name: Postgresql Container
+name: PostgreSQL Container
 
 on:
   push:
     branches: ["main"]
     paths:
-      - "postgresql.Containerfile"
+      - "postgresql/**"
       - ".github/workflows/postgresql-container.yaml"
   schedule:
     - cron: '0 0 */3 * *'
@@ -15,83 +15,39 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: postgresql
-  VARIENT: postgresql
-  IMAGE_NAME_BASE: "postgresql"
-  IMAGE_DESC: "alma bootc with postgresql"
-  IMAGE_REGISTRY: "ghcr.io/${{ github.repository_owner }}"
   ARTIFACTHUB_LOGO_URL: "https://avatars.githubusercontent.com/u/23002397?v=4&size=64"
-  DEFAULT_TAG: ""
 
 jobs:
-  build-metadata:
-    runs-on: ubuntu-latest
-    outputs:
-      tags: ${{ steps.meta.outputs.tags }}
-      labels: ${{ steps.meta.outputs.labels }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-
-      - name: Get current date
-        id: date
-        run: |
-          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_OUTPUT
-
-      - name: Set Image Name and Tag
-        id: set_image_name
-        run: |
-          BRANCH_NAME="${GITHUB_REF#refs/heads/}"
-          if [[ "$BRANCH_NAME" == "main" ]]; then
-            IMAGE_NAME="${{ env.IMAGE_NAME_BASE }}"
-            TAG=${{ env.VARIENT }}
-          else
-            IMAGE_NAME="${{ env.IMAGE_NAME_BASE }}-${BRANCH_NAME}"
-            TAG="$BRANCH_NAME"
-          fi
-          echo "IMAGE_NAME=$IMAGE_NAME" >> $GITHUB_OUTPUT
-          echo "TAG=$TAG" >> $GITHUB_OUTPUT
-          echo "IMAGE_NAME=$IMAGE_NAME" >> $GITHUB_ENV
-          echo "DEFAULT_TAG=$TAG" >> $GITHUB_ENV
-
-      - name: Extract metadata for Docker
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=${{ env.VARIENT }}
-            type=sha,format=short
-            type=ref,event=branch
-            type=ref,event=pr
-            type=schedule,pattern={{date 'YYYYMMDD'}}
-          labels: |
-            io.artifacthub.package.readme-url=https://raw.githubusercontent.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME_BASE }}/refs/heads/main/README.md
-            org.opencontainers.image.created=${{ steps.date.outputs.date }}
-            org.opencontainers.image.description=${{ env.IMAGE_DESC }}
-            org.opencontainers.image.documentation=https://raw.githubusercontent.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME_BASE }}/refs/heads/main/README.md
-            org.opencontainers.image.source=https://github.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME_BASE }}/blob/main/${{ env.VARIENT }}.Containerfile
-            org.opencontainers.image.title=${{ env.IMAGE_NAME }}
-            org.opencontainers.image.url=https://github.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME_BASE }}
-            org.opencontainers.image.vendor=${{ github.repository_owner }}
-            org.opencontainers.image.version=${{ env.DEFAULT_TAG }}
-            io.artifacthub.package.deprecated=false
-            io.artifacthub.package.keywords=bootc,alma
-            io.artifacthub.package.license=Apache-2.0
-            io.artifacthub.package.logo-url=${{ env.ARTIFACTHUB_LOGO_URL }}
-            io.artifacthub.package.prerelease=false
-            containers.bootc=1
-          sep-tags: " "
-          sep-annotations: " "
-
   build:
+    name: Build ${{ matrix.variant }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: build-metadata
     permissions:
       contents: read
       packages: write
     strategy:
+      fail-fast: false
       matrix:
+        variant: [hardened, bootc]
+        arch: [amd64, arm64]
         include:
+          - variant: hardened
+            containerfile: postgresql/hardened.Containerfile
+            primary_tags: "latest hard"
+            tag_prefix: ""
+            title: "PostgreSQL 19 - hardened"
+            description: "Hardened PostgreSQL 19 runtime image"
+            version: "hardened"
+            keywords: "postgresql,hardened"
+            bootc: false
+          - variant: bootc
+            containerfile: postgresql/bootc.Containerfile
+            primary_tags: "bootc"
+            tag_prefix: "bootc-"
+            title: "PostgreSQL 19 - bootc"
+            description: "AlmaLinux bootc image with PostgreSQL 19"
+            version: "bootc"
+            keywords: "postgresql,bootc,alma"
+            bootc: true
           - arch: amd64
             platform: linux/amd64
             runner: ubuntu-24.04
@@ -101,6 +57,47 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
+
+      - name: Compute image tags and labels
+        id: meta
+        env:
+          PRIMARY_TAGS: ${{ matrix.primary_tags }}
+          TAG_PREFIX: ${{ matrix.tag_prefix }}
+          IMAGE_TITLE: ${{ matrix.title }}
+          IMAGE_DESCRIPTION: ${{ matrix.description }}
+          IMAGE_VERSION: ${{ matrix.version }}
+          IMAGE_KEYWORDS: ${{ matrix.keywords }}
+          IS_BOOTC: ${{ matrix.bootc }}
+          CONTAINERFILE: ${{ matrix.containerfile }}
+        run: |
+          set -euo pipefail
+          CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          TAGS="${PRIMARY_TAGS} ${TAG_PREFIX}sha-${GITHUB_SHA:0:7}"
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
+            TAGS="${TAGS} ${TAG_PREFIX}$(date -u +%Y%m%d)"
+          fi
+          echo "tags=${TAGS}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "labels<<EOF"
+            echo "io.artifacthub.package.readme-url=https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/main/README.md"
+            echo "org.opencontainers.image.created=${CREATED}"
+            echo "org.opencontainers.image.description=${IMAGE_DESCRIPTION}"
+            echo "org.opencontainers.image.documentation=https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/main/README.md"
+            echo "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}/blob/main/${CONTAINERFILE}"
+            echo "org.opencontainers.image.title=${IMAGE_TITLE}"
+            echo "org.opencontainers.image.url=https://github.com/${GITHUB_REPOSITORY}"
+            echo "org.opencontainers.image.vendor=${GITHUB_REPOSITORY_OWNER}"
+            echo "org.opencontainers.image.version=${IMAGE_VERSION}"
+            echo "io.artifacthub.package.deprecated=false"
+            echo "io.artifacthub.package.keywords=${IMAGE_KEYWORDS}"
+            echo "io.artifacthub.package.license=Apache-2.0"
+            echo "io.artifacthub.package.logo-url=${ARTIFACTHUB_LOGO_URL}"
+            echo "io.artifacthub.package.prerelease=false"
+            if [[ "${IS_BOOTC}" == "true" ]]; then
+              echo "containers.bootc=1"
+            fi
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Login to GitHub Container Registry
         if: github.event_name != 'pull_request'
@@ -115,11 +112,11 @@ jobs:
         id: build
         with:
           context: .
-          containerfiles: ./${{ env.VARIENT }}.Containerfile
+          containerfiles: ./${{ matrix.containerfile }}
           platforms: ${{ matrix.platform }}
           image: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}
-          tags: ${{ needs.build-metadata.outputs.tags }}
-          labels: ${{ needs.build-metadata.outputs.labels }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           extra-args: |
             --secret id=LOCALMOK,env=LOCALMOK
 
@@ -131,28 +128,38 @@ jobs:
           image: ${{ steps.build.outputs.image }}
           tags: ${{ steps.build.outputs.tags }}
 
-      - name: Upload build info
+      - name: Write build info
         if: github.event_name != 'pull_request'
         run: |
           mkdir -p build-info
           echo "${{ steps.push.outputs.digest }}" > build-info/digest.txt
           echo "${{ matrix.platform }}" > build-info/platform.txt
-        id: build-info
+          echo "${{ steps.meta.outputs.tags }}" > build-info/tags.txt
 
       - name: Upload artifact for manifest creation
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v6
         with:
-          name: build-info-${{ matrix.arch }}
+          name: build-info-${{ matrix.variant }}-${{ matrix.arch }}
           path: build-info/
+          retention-days: 1
 
   create-manifest:
+    name: Manifest and sign ${{ matrix.variant }}
     runs-on: ubuntu-latest
-    needs: [build-metadata, build]
+    needs: build
     if: github.event_name != 'pull_request'
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: hardened
+            primary_tags: "latest hard"
+          - variant: bootc
+            primary_tags: "bootc"
     steps:
       - name: Login to GitHub Container Registry
         uses: redhat-actions/podman-login@v1
@@ -164,52 +171,49 @@ jobs:
       - name: Download amd64 build artifacts
         uses: actions/download-artifact@v7
         with:
-          name: build-info-amd64
+          name: build-info-${{ matrix.variant }}-amd64
           path: artifacts/build-info-amd64/
 
       - name: Download arm64 build artifacts
         uses: actions/download-artifact@v7
         with:
-          name: build-info-arm64
+          name: build-info-${{ matrix.variant }}-arm64
           path: artifacts/build-info-arm64/
 
       - name: Read build info
         id: read-build-info
         run: |
-          AMD64_DIGEST=$(cat artifacts/build-info-amd64/digest.txt)
-          ARM64_DIGEST=$(cat artifacts/build-info-arm64/digest.txt)
-          echo "amd64_digest=$AMD64_DIGEST" >> $GITHUB_OUTPUT
-          echo "arm64_digest=$ARM64_DIGEST" >> $GITHUB_OUTPUT
+          echo "amd64_digest=$(cat artifacts/build-info-amd64/digest.txt)" >> "${GITHUB_OUTPUT}"
+          echo "arm64_digest=$(cat artifacts/build-info-arm64/digest.txt)" >> "${GITHUB_OUTPUT}"
+          echo "tags=$(cat artifacts/build-info-amd64/tags.txt)" >> "${GITHUB_OUTPUT}"
 
       - name: Create and push multi-arch manifest
-        id: push-manifest
         run: |
-          REPOSITORY="${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}"
-          for IMAGE_TAG in ${{ needs.build-metadata.outputs.tags }}; do
-            echo "Creating and pushing manifest for $IMAGE_TAG"
-            podman manifest create "$IMAGE_TAG"
-            podman manifest add "$IMAGE_TAG" \
+          REPOSITORY="${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/${IMAGE_NAME}"
+          for TAG in ${{ steps.read-build-info.outputs.tags }}; do
+            IMAGE_TAG="${REPOSITORY}:${TAG}"
+            echo "Creating and pushing manifest for ${IMAGE_TAG}"
+            podman manifest create "${IMAGE_TAG}"
+            podman manifest add "${IMAGE_TAG}" \
               --arch amd64 \
               --os linux \
-              "$REPOSITORY@${{ steps.read-build-info.outputs.amd64_digest }}"
-            podman manifest add "$IMAGE_TAG" \
+              "${REPOSITORY}@${{ steps.read-build-info.outputs.amd64_digest }}"
+            podman manifest add "${IMAGE_TAG}" \
               --arch arm64 \
               --os linux \
-              "$REPOSITORY@${{ steps.read-build-info.outputs.arm64_digest }}"
-            DIGEST=$(podman manifest push "$IMAGE_TAG")
-            TAG="${IMAGE_TAG##*:}"
-            if [[ "$TAG" == "${{ env.VARIENT }}" ]]; then
-              echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-            fi
+              "${REPOSITORY}@${{ steps.read-build-info.outputs.arm64_digest }}"
+            podman manifest push --all=false "${IMAGE_TAG}" "docker://${IMAGE_TAG}"
           done
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad
 
-      - name: Sign multi-arch manifest
+      - name: Sign multi-arch manifests
         run: |
-          REPOSITORY="${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}"
-          cosign sign -y --key env://COSIGN_PRIVATE_KEY "${REPOSITORY}:${{ env.VARIENT }}"
+          REPOSITORY="${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/${IMAGE_NAME}"
+          for TAG in ${{ matrix.primary_tags }}; do
+            cosign sign -y --key env://COSIGN_PRIVATE_KEY "${REPOSITORY}:${TAG}"
+          done
         env:
           COSIGN_EXPERIMENTAL: false
           COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
