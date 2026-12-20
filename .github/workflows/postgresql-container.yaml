@@ -4,7 +4,7 @@ on:
   push:
     branches: ["main"]
     paths:
-      - "postgresql.Containerfile"
+      - "postgresql/bootc.Containerfile"
       - ".github/workflows/postgresql-container.yaml"
   schedule:
     - cron: '0 0 */3 * *'
@@ -69,7 +69,7 @@ jobs:
             org.opencontainers.image.created=${{ steps.date.outputs.date }}
             org.opencontainers.image.description=${{ env.IMAGE_DESC }}
             org.opencontainers.image.documentation=https://raw.githubusercontent.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME_BASE }}/refs/heads/main/README.md
-            org.opencontainers.image.source=https://github.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME_BASE }}/blob/main/${{ env.VARIENT }}.Containerfile
+            org.opencontainers.image.source=https://github.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME_BASE }}/blob/main/${{ env.VARIENT }}/bootc.Containerfile
             org.opencontainers.image.title=${{ env.IMAGE_NAME }}
             org.opencontainers.image.url=https://github.com/${{ github.repository_owner }}/${{ env.IMAGE_NAME_BASE }}
             org.opencontainers.image.vendor=${{ github.repository_owner }}
@@ -115,7 +115,7 @@ jobs:
         id: build
         with:
           context: .
-          containerfiles: ./${{ env.VARIENT }}.Containerfile
+          containerfiles: ./${{ env.VARIENT }}/bootc.Containerfile
           platforms: ${{ matrix.platform }}
           image: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}
           tags: ${{ needs.build-metadata.outputs.tags }}

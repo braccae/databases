@@ -10,27 +10,34 @@ This repository contains Containerfiles for building bootc-compatible images for
 
 Currently available:
 
-- **PostgreSQL** ✅ (Done!)
-- **MariaDB** (In development)
-- **MongoDB** (Planned)
-- **InfluxDB** (Planned)
+- **PostgreSQL** ✅ (bootc + hardened)
+- **MariaDB** (in development)
+- **InfluxDB** (in development)
 
 ## Quick Start
 
 ### Building the PostgreSQL Image
 
 ```bash
-podman build -f postgresql.containerfile -t postgresql-bootc:latest .
+# bootc variant
+podman build -f postgresql/bootc.Containerfile -t postgresql-bootc:latest .
+
+# hardened variant
+podman build -f postgresql/hardened.Containerfile -t postgresql-hard:latest .
 ```
 
 ## Project Structure
 
 ```
 .
-├── postgresql.containerfile    # PostgreSQL bootc image definition
-├── mariadb.Containerfile       # MariaDB bootc image definition
-├── mongodb.Containerfile       # MongoDB bootc image definition
-├── influxdb.Containerfile      # InfluxDB bootc image definition
+├── postgresql/                 # PostgreSQL images
+│   ├── bootc.Containerfile     # bootc image definition
+│   └── hardened.Containerfile  # hardened runtime image definition
+├── mariadb/
+│   └── bootc.Containerfile     # MariaDB bootc image definition
+├── influxdb/
+│   └── bootc.Containerfile     # InfluxDB bootc image definition
+├── .github/workflows/          # Per-database build workflows
 ├── cosign.pub                  # Public key for container image signing
 ├── LICENSE                     # Project license
 └── README.md                   # This file
