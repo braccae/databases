@@ -68,6 +68,14 @@ jobs:
             TAGS="${TAGS} ${TAG_PREFIX}$(date -u +%Y%m%d)"
           fi
           echo "tags=${TAGS}" >> "${GITHUB_OUTPUT}"
+          # push-to-registry@v2 only accepts bare tags when a "registry" input is
+          # given; the image is built with the registry in its name, so hand it
+          # fully qualified references instead.
+          PUSH_TAGS=""
+          for TAG in ${TAGS}; do
+            PUSH_TAGS="${PUSH_TAGS} ${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/${IMAGE_NAME}:${TAG}"
+          done
+          echo "push_tags=${PUSH_TAGS# }" >> "${GITHUB_OUTPUT}"
           {
             echo "labels<<EOF"
             echo "io.artifacthub.package.readme-url=https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/main/README.md"
@@ -116,8 +124,7 @@ jobs:
         uses: redhat-actions/push-to-registry@v2
         id: push
         with:
-          image: ${{ steps.build.outputs.image }}
-          tags: ${{ steps.build.outputs.tags }}
+          tags: ${{ steps.meta.outputs.push_tags }}
 
       - name: Write build info
         if: github.event_name != 'pull_request'
@@ -191,7 +198,7 @@ jobs:
               --arch arm64 \
               --os linux \
               "${REPOSITORY}@${{ steps.read-build-info.outputs.arm64_digest }}"
-            podman manifest push --all=false "${IMAGE_TAG}" "docker://${IMAGE_TAG}"
+            podman manifest push "${IMAGE_TAG}" "docker://${IMAGE_TAG}"
           done
 
       - name: Install Cosign
