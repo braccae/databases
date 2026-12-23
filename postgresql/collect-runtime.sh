@@ -82,8 +82,17 @@ run_sweep() {
                     if ($i == "=>" && $(i + 1) ~ /^\//) { print $(i + 1); next }
                 if ($1 ~ /^\//) print $1
             }' >"$path_list"
+        root_prefix=${root%/}
         while IFS= read -r lib; do
-            if [ ! -e "$root$lib" ]; then
+            # ldd resolves dependencies of libraries carrying RUNPATH=$ORIGIN
+            # to paths inside the staging root (e.g. /staging/lib/...), while
+            # ordinary binaries resolve to paths in the builder (/lib/...).
+            # Accept both forms when checking that the dependency is present.
+            case $lib in
+                "$root_prefix"/*) check_path=$lib ;;
+                *) check_path=$root_prefix$lib ;;
+            esac
+            if [ ! -e "$check_path" ]; then
                 printf 'MISSING %s (required by %s)\n' "$lib" "$elf" >&2
                 failures=$((failures + 1))
             fi
@@ -175,6 +184,16 @@ $ldd_out"
         enqueue_elf "$PG_BIN/$bin"
     done
 
+    # DocumentDB gateway (MongoDB wire protocol on port 10260).
+    [ -x /usr/bin/documentdb-gateway ] ||
+        die "missing DocumentDB gateway binary: /usr/bin/documentdb-gateway"
+    enqueue_elf /usr/bin/documentdb-gateway
+
+    # The gateway shells out to `openssl` to generate its self-signed TLS
+    # certificate and key when no cert/key files are configured.
+    [ -x /usr/bin/openssl ] || die "missing OpenSSL binary: /usr/bin/openssl"
+    enqueue_elf /usr/bin/openssl
+
     extension_count=0
     for so in "$PG_LIB"/*.so; do
         [ -e "$so" ] || continue
@@ -225,8 +244,22 @@ $ldd_out"
     log "copying PostgreSQL share files (man pages excluded)"
     copy_tree "$PG_SHARE" --exclude="${PG_SHARE#/}/man"
 
+    # Debian's postgis packages point the postgis*.control names at
+    # /etc/alternatives; materialize those symlinks so the scratch image does
+    # not need the alternatives database.
+    for control in "$root$PG_SHARE/extension"/*.control; do
+        if [ -L "$control" ]; then
+            control_target=$(readlink -f "$control")
+            rm -f "$control"
+            cp -pL "$control_target" "$control"
+        fi
+    done
+
     log "copying timezone database"
     copy_tree /usr/share/zoneinfo
+
+    log "copying PROJ data for PostGIS"
+    copy_tree /usr/share/proj
 
     # Debian ships C.UTF-8 as data (glibc does not embed it); copy only that
     # locale, never the locale archive or the i18n sources.
@@ -235,6 +268,20 @@ $ldd_out"
 
     log "copying CA bundle"
     cp -p --parents /etc/ssl/certs/ca-certificates.crt "$root"
+
+    log "copying OpenSSL configuration"
+    mkdir -p "$root/etc/ssl" "$root/usr/lib/ssl"
+    cp -p /etc/ssl/openssl.cnf "$root/etc/ssl/openssl.cnf"
+    ln -sfn /etc/ssl/openssl.cnf "$root/usr/lib/ssl/openssl.cnf"
+
+    log "copying DocumentDB gateway configuration"
+    mkdir -p "$root/etc/documentdb/gateway"
+    for config in SetupConfiguration.json HostConfiguration.json; do
+        [ -f "/usr/local/share/documentdb/$config" ] ||
+            die "missing DocumentDB gateway configuration: /usr/local/share/documentdb/$config"
+        cp -p "/usr/local/share/documentdb/$config" \
+            "$root/etc/documentdb/gateway/$config"
+    done
 
     # 4. Minimal identity files (the image runs as postgres, uid/gid 999).
     mkdir -p "$root/etc"

@@ -8,10 +8,10 @@ This repository contains Containerfiles for building database images for multipl
 
 ## Available Database Images
 
-- **PostgreSQL** ✅ (bootc + hardened, PostgreSQL 19)
+- **PostgreSQL** ✅ (bootc + hardened, PostgreSQL 19, with DocumentDB on the hardened image)
 - **MariaDB** ✅ (bootc)
 - **InfluxDB 3 Core** ✅ (bootc)
-- **MongoDB** ❌ removed - PostgreSQL extensions cover document workloads
+- **MongoDB** ❌ removed - the hardened PostgreSQL image provides the MongoDB-compatible DocumentDB API instead
 
 ## Tags
 
@@ -50,6 +50,7 @@ podman run -d --name postgres \
   -e PG_CONF_MAX_CONNECTIONS=300 \
   -e PG_CONF_AUTOVACUUM_VACUUM_SCALE_FACTOR=0.05 \
   -p 5432:5432 \
+  -p 10260:10260 \
   postgresql-hard:latest
 ```
 
@@ -72,6 +73,116 @@ Other supported variables: `PG_INITDB_OPTS` (first initialization), `PG_PASSWORD
 
 Invalid setting names or values fail fast at startup with a clear error.
 
+### DocumentDB (MongoDB-compatible API)
+
+The hardened image ships [DocumentDB](https://github.com/documentdb/documentdb), the
+open-source MongoDB-compatible document database built on PostgreSQL. DocumentDB has
+three components, all included:
+
+- `pg_documentdb_core` (`documentdb_core` extension) - BSON data type and core support.
+- `pg_documentdb` (`documentdb` extension) - the DocumentDB API surface.
+- `pg_documentdb_extended_rum` (`documentdb_extended_rum` extension) - extended RUM index
+  support used by DocumentDB.
+- `documentdb-gateway` (`/usr/bin/documentdb-gateway`) - the Rust gateway that translates
+  the MongoDB wire protocol into PostgreSQL queries. It listens on port **10260** by
+  default and is a separate process from PostgreSQL.
+
+PGDG does not publish a `postgresql-19-documentdb` package (only PostgreSQL 15-18), so
+the extensions and gateway are built from upstream source in the builder stage. The
+build pins `https://github.com/documentdb/documentdb` commit
+`27aedcc60b0ef91a304bbed0cac28b3a2f18b312` (main as of 2026-12-16, extension version
+`1.4-0`, gateway version stamped `1.4.0`). PostgreSQL 19 support is upstream's
+`REL_19_STABLE` work (upstream issue #848); the build uses the same bundled dependency
+scripts as upstream (`libbson` 1.28.0, Intel Decimal Math Library
+`applied/2.0u3-1`, PCRE2 10.49, linked statically into the extension libraries) and
+Rust 1.97 from `rust-toolchain.toml`.
+The image also includes the extensions required by `documentdb.control`: `pg_cron`,
+`postgis` 3, `pgvector` and `tsm_system_rows` (from `postgresql-19`).
+
+#### PostgreSQL configuration defaults
+
+When neither `PG_CONFIG_FILE` nor `PG_CONF_DIR` is set, the entrypoint passes these
+defaults to the server unless overridden with `PG_CONF_<GUC>`:
+
+- `shared_preload_libraries = 'pg_cron,pg_documentdb_core,pg_documentdb,pg_documentdb_extended_rum'`
+  - merged with any `shared_preload_libraries` already configured in `$PGDATA`.
+  If you set `PG_CONF_SHARED_PRELOAD_LIBRARIES` yourself, include those four libraries.
+- `cron.database_name = 'postgres'`
+- `cron.use_background_workers = on`
+- `documentdb.enableBackgroundWorker = true`
+- `documentdb.enableBackgroundWorkerJobs = true`
+- `documentdb.indexBuildsScheduledOnBgWorker = false`
+- `documentdb.localhost_connection_string = 'host=/var/run/postgresql'`
+- `documentdb.rum_library_load_option = 'require_documentdb_extended_rum'`
+
+Nothing is written into the data directory; the settings are passed as `-c` arguments, so
+existing PostgreSQL 19 clusters remain compatible.
+
+#### Enabling the extension and gateway
+
+After the container is running, create the extension in the `postgres` database and create
+a MongoDB-style admin user:
+
+```bash
+# 1. Create the DocumentDB extension (CASCADE also creates documentdb_core, pg_cron,
+#    tsm_system_rows, vector and postgis).
+podman exec postgres psql -U postgres -d postgres \
+  -c 'CREATE EXTENSION documentdb CASCADE;'
+
+# Optional: enable the extended RUM index access method.
+# podman exec postgres psql -U postgres -d postgres \
+#   -c 'CREATE EXTENSION documentdb_extended_rum;'
+
+# 2. Create the first DocumentDB admin user.
+podman exec postgres psql -U postgres -d postgres \
+  -c "SELECT documentdb_api.create_user('{\"createUser\":\"admin\",\"pwd\":\"change-me\",\"roles\":[{\"role\":\"readWriteAnyDatabase\",\"db\":\"admin\"},{\"role\":\"clusterAdmin\",\"db\":\"admin\"}]}');"
+```
+
+Start the gateway in the container:
+
+```bash
+podman exec -d postgres /usr/bin/documentdb-gateway run
+```
+
+The gateway requires the `documentdb` extension to be installed in the database it connects
+to. It reads `/etc/documentdb/gateway/SetupConfiguration.json` by default (also shipped in
+the image), connects to PostgreSQL through the local Unix socket
+`/var/run/postgresql:5432` as the current OS user / role `postgres` using passwordless
+peer/trust authentication, connects to the `postgres` database, and listens on `:10260`.
+Upstream's gateway only supports passwordless local Unix-socket connections to PostgreSQL
+(it rejects password-bearing URLs and `PGPASSWORD`).
+
+The entrypoint starts only PostgreSQL; the gateway is a separate process (as in upstream's
+systemd unit) and is started with `podman exec` or by running it in your own supervisor.
+The shell command used by the image is `/usr/bin/documentdb-gateway run` (it also supports
+`--check`, `--version` and `run --config <path>`).
+
+Gateway environment variables (all optional; defaults are in the shipped JSON config):
+
+| Variable | Default / effect |
+| --- | --- |
+| `DOCUMENTDB_LISTEN_ADDR` | `:10260` (all interfaces); `127.0.0.1:10260` for loopback only |
+| `DOCUMENTDB_TLS_STATE_DIR` | `/tmp/documentdb-gateway/tls` (self-signed cert/key storage; image default is writable on a read-only rootfs) |
+| `DOCUMENTDB_TLS_CERT_FILE` / `DOCUMENTDB_TLS_KEY_FILE` | use an explicit TLS certificate/key instead of auto-generation |
+| `DOCUMENTDB_PG_URL_FILE` | path to a file containing `postgresql://postgres@/postgres?host=/var/run/postgresql&port=5432`; overrides the socket/user/database from the JSON config (must not contain a password) |
+| `DOCUMENTDB_LOG_LEVEL` | `info` |
+
+The gateway generates a self-signed TLS certificate and accepts both TLS and plaintext
+connections (`EnforceTls: false` in the shipped config); set `"EnforceTls": true` in the
+configuration file to require TLS. Check the gateway configuration with
+`podman exec postgres /usr/bin/documentdb-gateway --check` or `--version`.
+
+Connect with a MongoDB client:
+
+```bash
+mongosh 'mongodb://admin:change-me@localhost:10260/?tls=true&tlsAllowInvalidCertificates=true'
+```
+
+The gateway's default configuration file lives at
+`/etc/documentdb/gateway/SetupConfiguration.json`; a custom one can be passed with
+`/usr/bin/documentdb-gateway run --config /path/to/config.json`. The gateway logs to
+stdout/stderr (container logs when started by the entrypoint).
+
 ## Project Structure
 
 ```
@@ -81,6 +192,8 @@ Invalid setting names or values fail fast at startup with a clear error.
 │   ├── hardened.Containerfile      # hardened runtime image definition
 │   ├── entrypoint.sh               # hardened runtime entrypoint
 │   ├── collect-runtime.sh          # runtime-exact rootfs collector (ldd closure)
+│   ├── SetupConfiguration.json     # DocumentDB gateway default configuration
+│   ├── HostConfiguration.json      # DocumentDB gateway dynamic host configuration
 │   ├── pg-auto-upgrade.sh          # temporary 18 -> 19 upgrade (bootc)
 │   └── postgresql-19.service.d/    # upgrade ordering drop-in
 ├── mariadb/

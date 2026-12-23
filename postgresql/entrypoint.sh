@@ -23,10 +23,25 @@
 #   PG_CONFIG_FILE            use this postgresql.conf instead of the one in $PGDATA
 #   PG_CONF_DIR               include every configuration file in this directory
 #
+#   DocumentDB defaults (applied as "-c" arguments unless PG_CONFIG_FILE or
+#   PG_CONF_DIR is set, and only when the setting is not given via PG_CONF_*):
+#   shared_preload_libraries includes pg_cron, pg_documentdb_core,
+#   pg_documentdb and pg_documentdb_extended_rum, plus the DocumentDB GUCs
+#   recommended by upstream (cron.database_name=postgres,
+#   cron.use_background_workers=on, documentdb.enableBackgroundWorker=true,
+#   documentdb.enableBackgroundWorkerJobs=true,
+#   documentdb.indexBuildsScheduledOnBgWorker=false,
+#   documentdb.rum_library_load_option=require_documentdb_extended_rum,
+#   documentdb.localhost_connection_string='host=/var/run/postgresql').
+#   If PG_CONF_SHARED_PRELOAD_LIBRARIES is set, include those four libraries
+#   for DocumentDB to load.
+#
 set -eu
 
 PGDATA=${PGDATA:-/var/lib/postgresql/data}
 export PGDATA
+
+DOCUMENTDB_PRELOAD_LIBS='pg_cron pg_documentdb_core pg_documentdb pg_documentdb_extended_rum'
 
 die() {
     printf 'entrypoint: error: %s\n' "$*" >&2
@@ -80,10 +95,50 @@ if [ ! -s "$PGDATA/PG_VERSION" ]; then
     fi
 fi
 
+# --- DocumentDB preload helpers ---------------------------------------------
+# Merge the configured shared_preload_libraries value with the libraries
+# DocumentDB needs, preserving any existing entries.
+merge_preload_libraries() {
+    _merge_existing=$1
+    _merge_result=''
+    for _merge_lib in $(printf '%s' "$_merge_existing" | tr ',' ' '); do
+        [ -n "$_merge_lib" ] || continue
+        _merge_result=${_merge_result:+$_merge_result,}$_merge_lib
+    done
+    for _merge_lib in $DOCUMENTDB_PRELOAD_LIBS; do
+        case ",$_merge_result," in
+            *",$_merge_lib,"*) ;;
+            *) _merge_result=${_merge_result:+$_merge_result,}$_merge_lib ;;
+        esac
+    done
+    printf '%s' "$_merge_result"
+}
+
+preload_has_documentdb_libs() {
+    _preload_value=$1
+    for _preload_want in $DOCUMENTDB_PRELOAD_LIBS; do
+        _preload_found=0
+        for _preload_item in $(printf '%s' "$_preload_value" | tr ',' ' '); do
+            if [ "$_preload_item" = "$_preload_want" ]; then
+                _preload_found=1
+                break
+            fi
+        done
+        [ "$_preload_found" -eq 1 ] || return 1
+    done
+    return 0
+}
+
 # --- collect server settings ------------------------------------------------
 # Settings are collected in a file (newlines are rejected below, so one
 # setting per line is unambiguous) and later turned into "-c key=value" argv.
 settings=$(mktemp)
+
+# Existing preload entries from the data directory are preserved, and the
+# DocumentDB libraries are added by default.
+existing_preload=$(postgres -D "$PGDATA" -C shared_preload_libraries 2>/dev/null || true)
+documentdb_preload=$(merge_preload_libraries "$existing_preload")
+validation_preload=$documentdb_preload
 
 record_setting() {
     name=$1
@@ -101,8 +156,18 @@ record_setting() {
             ;;
     esac
 
+    if [ "$name" = shared_preload_libraries ]; then
+        _record_preload=$value
+    else
+        _record_preload=$validation_preload
+    fi
+
     # Validate both the parameter name and the value before the server starts.
-    if ! resolved=$(postgres -D "$PGDATA" -c "$name=$value" -C "$name" 2>&1); then
+    # The DocumentDB libraries are preloaded for the probe so their GUCs are
+    # recognized even though the settings are not written into PGDATA.
+    if ! resolved=$(postgres -D "$PGDATA" \
+            -c "shared_preload_libraries=$_record_preload" \
+            -c "$name=$value" -C "$name" 2>&1); then
         die "invalid PostgreSQL setting '$name=$value': $resolved"
     fi
 
@@ -142,6 +207,62 @@ while IFS='=' read -r var value; do
     esac
 done <"$env_file"
 rm -f "$env_file"
+
+# DocumentDB defaults.  Only applied when the operator is not supplying a
+# complete static configuration through PG_CONFIG_FILE / PG_CONF_DIR and the
+# setting was not given through PG_CONF_<GUC>.
+if [ -z "${PG_CONFIG_FILE:-}" ] && [ -z "${PG_CONF_DIR:-}" ]; then
+    setting_has_key() {
+        _wanted_key=$1
+        while IFS='=' read -r _setting_key _setting_value; do
+            if [ "$_setting_key" = "$_wanted_key" ]; then
+                return 0
+            fi
+        done <"$settings"
+        return 1
+    }
+
+    add_default_setting() {
+        _default_name=$1
+        _default_value=$2
+        if setting_has_key "$_default_name"; then
+            return 0
+        fi
+        if [ "$_default_name" = shared_preload_libraries ]; then
+            _default_validate_preload=$_default_value
+        else
+            _default_validate_preload=$validation_preload
+        fi
+        if ! resolved=$(postgres -D "$PGDATA" \
+                -c "shared_preload_libraries=$_default_validate_preload" \
+                -c "$_default_name=$_default_value" -C "$_default_name" 2>&1); then
+            die "invalid PostgreSQL default setting '$_default_name=$_default_value': $resolved"
+        fi
+        printf 'entrypoint: default %s = %s\n' "$_default_name" "$_default_value" >&2
+        printf '%s=%s\n' "$_default_name" "$_default_value" >>"$settings"
+    }
+
+    add_default_setting shared_preload_libraries "$documentdb_preload"
+
+    effective_preload=$documentdb_preload
+    if setting_has_key shared_preload_libraries; then
+        while IFS='=' read -r _setting_key _setting_value; do
+            if [ "$_setting_key" = shared_preload_libraries ]; then
+                effective_preload=$_setting_value
+            fi
+        done <"$settings"
+    fi
+
+    if preload_has_documentdb_libs "$effective_preload"; then
+        add_default_setting cron.database_name postgres
+        add_default_setting cron.use_background_workers on
+        add_default_setting documentdb.enableBackgroundWorker true
+        add_default_setting documentdb.enableBackgroundWorkerJobs true
+        add_default_setting documentdb.indexBuildsScheduledOnBgWorker false
+        add_default_setting documentdb.localhost_connection_string host=/var/run/postgresql
+        add_default_setting documentdb.rum_library_load_option require_documentdb_extended_rum
+    fi
+fi
 
 # --- assemble argv ----------------------------------------------------------
 set --
