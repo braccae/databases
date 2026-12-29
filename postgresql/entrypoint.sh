@@ -23,9 +23,10 @@
 #   PG_CONFIG_FILE            use this postgresql.conf instead of the one in $PGDATA
 #   PG_CONF_DIR               include every configuration file in this directory
 #
-#   DocumentDB defaults (applied as "-c" arguments unless PG_CONFIG_FILE or
+#   Image defaults (applied as "-c" arguments unless PG_CONFIG_FILE or
 #   PG_CONF_DIR is set, and only when the setting is not given via PG_CONF_*):
-#   shared_preload_libraries includes pg_cron, pg_documentdb_core,
+#   max_connections=300, and shared_preload_libraries includes pg_cron,
+#   pg_documentdb_core,
 #   pg_documentdb and pg_documentdb_extended_rum, plus the DocumentDB GUCs
 #   recommended by upstream (cron.database_name=postgres,
 #   cron.use_background_workers=on, documentdb.enableBackgroundWorker=true,
@@ -208,9 +209,9 @@ while IFS='=' read -r var value; do
 done <"$env_file"
 rm -f "$env_file"
 
-# DocumentDB defaults.  Only applied when the operator is not supplying a
-# complete static configuration through PG_CONFIG_FILE / PG_CONF_DIR and the
-# setting was not given through PG_CONF_<GUC>.
+# PostgreSQL and DocumentDB defaults.  Only applied when the operator is not
+# supplying a complete static configuration through PG_CONFIG_FILE /
+# PG_CONF_DIR and the setting was not given through PG_CONF_<GUC>.
 if [ -z "${PG_CONFIG_FILE:-}" ] && [ -z "${PG_CONF_DIR:-}" ]; then
     setting_has_key() {
         _wanted_key=$1
@@ -242,6 +243,7 @@ if [ -z "${PG_CONFIG_FILE:-}" ] && [ -z "${PG_CONF_DIR:-}" ]; then
         printf '%s=%s\n' "$_default_name" "$_default_value" >>"$settings"
     }
 
+    add_default_setting max_connections 300
     add_default_setting shared_preload_libraries "$documentdb_preload"
 
     effective_preload=$documentdb_preload

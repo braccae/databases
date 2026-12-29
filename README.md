@@ -47,14 +47,13 @@ podman run -d --name postgres \
   -v pgdata:/var/lib/postgresql/data \
   -e PG_PASSWORD=change-me \
   -e PG_SHARED_BUFFERS=2GB \
-  -e PG_CONF_MAX_CONNECTIONS=300 \
   -e PG_CONF_AUTOVACUUM_VACUUM_SCALE_FACTOR=0.05 \
   -p 5432:5432 \
   -p 10260:10260 \
   postgresql-hard:latest
 ```
 
-The entrypoint initializes the data directory on first start and starts the server as the non-root `postgres` user.
+The entrypoint initializes the data directory on first start and starts the server as the non-root `postgres` user. `max_connections` defaults to `300` in both the hardened and bootc images; override it with `PG_MAX_CONNECTIONS` or `PG_CONF_MAX_CONNECTIONS` (or an explicit `max_connections` in a static config file).
 
 #### Configuration via environment
 
@@ -102,8 +101,9 @@ The image also includes the extensions required by `documentdb.control`: `pg_cro
 #### PostgreSQL configuration defaults
 
 When neither `PG_CONFIG_FILE` nor `PG_CONF_DIR` is set, the entrypoint passes these
-defaults to the server unless overridden with `PG_CONF_<GUC>`:
+defaults to the server unless overridden with `PG_CONF_<GUC>` (or the curated aliases):
 
+- `max_connections = 300`
 - `shared_preload_libraries = 'pg_cron,pg_documentdb_core,pg_documentdb,pg_documentdb_extended_rum'`
   - merged with any `shared_preload_libraries` already configured in `$PGDATA`.
   If you set `PG_CONF_SHARED_PRELOAD_LIBRARIES` yourself, include those four libraries.
@@ -209,6 +209,8 @@ stdout/stderr (container logs when started by the entrypoint).
 ## PostgreSQL 18 → 19 migration
 
 The bootc image currently ships both PostgreSQL 18 and 19 and upgrades an existing 18 cluster automatically on first boot (`pg-auto-upgrade.service`, copy mode - the 18 data directory is preserved). The migration window ends on **2027-01-16**, after which only PostgreSQL 19 remains.
+
+The bootc image sets `max_connections = 300` in the PostgreSQL 19 cluster's `postgresql.conf` when no active `max_connections` setting is present (fresh initialization, upgrade, or an existing 19 cluster on boot). An explicit setting in `postgresql.conf` is left unchanged.
 
 Notes:
 - `jsquery_19` is not yet published for EL-10, so a cluster using `jsquery` cannot be upgraded until it is; the upgrade fails safely and leaves the 18 cluster intact.
