@@ -29,6 +29,7 @@ WORK_DIR="${PG_ROOT}/pg-upgrade"
 SOCKET_DIR=/tmp
 TEMP_PORT=5433
 TEMP_HBA="${WORK_DIR}/pg_hba.conf"
+DEFAULT_MAX_CONNECTIONS=300
 
 TEMP_SERVER_RUNNING=0
 
@@ -114,6 +115,20 @@ old_cluster_encoding() {
     value="$(controldata_value "${ctl_output}" 'Database encoding')"
     [ -n "${value}" ] || value="$(controldata_value "${ctl_output}" 'Encoding')"
     printf '%s' "${value}"
+}
+
+# Apply the image default max_connections only when the cluster configuration
+# has no active max_connections setting. An explicit value set by the operator
+# is preserved.
+ensure_default_max_connections() {
+    local conf="$1"
+    [ -f "${conf}" ] || return 0
+    if [ -n "$(conf_value "${conf}" max_connections)" ]; then
+        log "max_connections is already configured in ${conf}; leaving it unchanged"
+        return 0
+    fi
+    printf '\n# Image default\nmax_connections = %s\n' "${DEFAULT_MAX_CONNECTIONS}" >> "${conf}"
+    log "set max_connections = ${DEFAULT_MAX_CONNECTIONS} in ${conf}"
 }
 
 initdb_new_cluster() {
@@ -250,6 +265,7 @@ upgrade_from_18() {
         --socketdir="${SOCKET_DIR}" \
         || fail "pg_upgrade failed; the ${OLD_MAJOR} cluster is intact - remove ${NEW_DATA} to retry"
 
+    ensure_default_max_connections "${NEW_DATA}/postgresql.conf"
     post_upgrade_tasks
 }
 
@@ -259,6 +275,7 @@ init_fresh_cluster() {
     "${NEW_BIN}/initdb" -D "${NEW_DATA}" \
         --auth-local=peer --auth-host=scram-sha-256 \
         || fail "initdb failed"
+    ensure_default_max_connections "${NEW_DATA}/postgresql.conf"
     log "fresh PostgreSQL ${NEW_MAJOR} cluster initialized"
 }
 
@@ -271,6 +288,7 @@ main() {
             fail "PostgreSQL ${NEW_MAJOR} cluster exists in ${NEW_DATA} but ${MARKER} is missing while the ${OLD_MAJOR} cluster still exists - a previous upgrade probably failed. The ${OLD_MAJOR} cluster is intact. Remove ${NEW_DATA} to retry the upgrade."
         fi
         log "PostgreSQL ${NEW_MAJOR} cluster already exists in ${NEW_DATA}; nothing to do"
+        ensure_default_max_connections "${NEW_DATA}/postgresql.conf"
         if old_cluster_exists; then
             log "note: the old ${OLD_MAJOR} cluster in ${OLD_DATA} is still present and can be removed manually once the ${NEW_MAJOR} cluster is verified"
         fi
